@@ -20,6 +20,22 @@
 
 namespace Slic3r {
 
+static InfillPattern infill_for_bridge_bottom(BridgeBottomSurfacePattern pattern, InfillPattern top_surface_pattern)
+{
+    switch (pattern) {
+    case bbspDefault:            return top_surface_pattern == ipMonotonic ? ipMonotonic : ipRectilinear;
+    case bbspConcentric:         return ipConcentric;
+    case bbspRectilinear:        return ipRectilinear;
+    case bbspMonotonic:          return ipMonotonic;
+    case bbspMonotonicLine:      return ipMonotonicLine;
+    case bbspAlignedRectilinear: return ipAlignedRectilinear;
+    case bbspHilbertCurve:       return ipHilbertCurve;
+    case bbspArchimedeanChords:  return ipArchimedeanChords;
+    case bbspOctagramSpiral:     return ipOctagramSpiral;
+    }
+    return ipRectilinear;
+}
+
 struct SurfaceFillParams
 {
 	// Zero based extruder ID.
@@ -284,7 +300,6 @@ std::vector<SurfaceFill> group_fills(const Layer &layer, LockRegionParam &lock_p
 
 				if (surface.is_solid()) {
 		            params.density = 100.f;
-					//FIXME for non-thick bridges, shall we allow a bottom surface pattern?
 					if (surface.is_floating_vertical_shell())
 						params.pattern = InfillPattern::ipFloatingConcentric;
 					else if (surface.is_sub_top())
@@ -292,8 +307,19 @@ std::vector<SurfaceFill> group_fills(const Layer &layer, LockRegionParam &lock_p
 					else if (surface.is_solid_infill())
                         params.pattern = region_config.internal_solid_infill_pattern.value;
                     else if (surface.is_external() && !is_bridge) {
-                        params.pattern = surface.is_top() ? region_config.top_surface_pattern.value : region_config.bottom_surface_pattern.value;
-                        params.density = surface.is_top() ? region_config.top_surface_density.value : region_config.bottom_surface_density.value;
+                        // Zero-gap support turns the contact from stBottomBridge into stBottom so it
+                        // prints at solid speed, and leaves the bridge angle set (GitHub #11540).
+                        // That contact is still the underside over support, so it keeps the bridge pattern.
+                        if (surface.surface_type == stBottom && surface.bridge_angle >= 0.)
+                            params.pattern = infill_for_bridge_bottom(region_config.bridge_bottom_surface_pattern.value,
+                                                                      region_config.top_surface_pattern.value);
+                        else {
+                            params.pattern = surface.is_top() ? region_config.top_surface_pattern.value : region_config.bottom_surface_pattern.value;
+                            params.density = surface.is_top() ? region_config.top_surface_density.value : region_config.bottom_surface_density.value;
+                        }
+                    } else if (is_bridge && surface.is_bottom()) {
+                        params.pattern = infill_for_bridge_bottom(region_config.bridge_bottom_surface_pattern.value,
+                                                                  region_config.top_surface_pattern.value);
                     } else
 						params.pattern = region_config.top_surface_pattern == ipMonotonic ? ipMonotonic : ipRectilinear;
                     if (params.pattern == ipMonotonicLine || params.pattern == ipGlobalMonotonicLine)
