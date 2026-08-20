@@ -1,6 +1,7 @@
 #include <catch2/catch.hpp>
 
 #include "libslic3r/PrintConfig.hpp"
+#include "libslic3r/BoundingBox.hpp"
 #include "libslic3r/LocalesUtils.hpp"
 #include "libslic3r/Slicing.hpp"
 #include "libslic3r/AdaptiveLayerMerge.hpp"
@@ -12,6 +13,21 @@
 #include <cereal/archives/binary.hpp>
 
 using namespace Slic3r;
+
+TEST_CASE("Every bridge bottom dropdown index serializes as the displayed pattern", "[BridgeBottom]")
+{
+    const ConfigOptionDef *def = print_config_def.get("bridge_bottom_surface_pattern");
+    REQUIRE(def != nullptr);
+    REQUIRE(def->enum_values.size() == def->enum_labels.size());
+    for (size_t i = 0; i < def->enum_values.size(); ++i) {
+        const std::string &key = def->enum_values[i];
+        INFO(key);
+        REQUIRE(def->enum_keys_map->count(key) == 1);
+        REQUIRE(def->enum_keys_map->at(key) == int(i));
+        ConfigOptionEnum<BridgeBottomSurfacePattern> option(static_cast<BridgeBottomSurfacePattern>(i));
+        REQUIRE(option.serialize() == key);
+    }
+}
 
 TEST_CASE("Single-diameter direct layering keeps physical nozzle height limits", "[Config][MultiDiameter]")
 {
