@@ -689,6 +689,39 @@ std::vector<SurfaceFill> group_fills(const Layer &layer, LockRegionParam &lock_p
 		}
 	}
 
+    if (object_config.detect_narrow_bottom_surface_infill) {
+        const size_t count = surface_fills.size();
+        for (size_t i = 0; i < count; ++i) {
+            SurfaceFill &fill = surface_fills[i];
+            // The internal concentric generator always fills at full density.
+            // Zero-gap support contacts have their own bridge pattern.
+            if (fill.surface.surface_type != stBottom || fill.params.support_contact || fill.params.density < 100.f ||
+                fill.params.pattern == ipConcentric || fill.params.pattern == ipConcentricInternal)
+                continue;
+
+            // Preserve island order without erasing individual elements from the middle.
+            ExPolygons &islands = fill.expolygons;
+            auto first_narrow = std::stable_partition(islands.begin(), islands.end(),
+                [](const ExPolygon &island) { return !is_narrow_infill_area(island); });
+            if (first_narrow == islands.end())
+                continue;
+            if (first_narrow == islands.begin()) {
+                fill.params.pattern = ipConcentricInternal;
+                continue;
+            }
+
+            SurfaceFill narrow(fill.params);
+            narrow.params.pattern = ipConcentricInternal;
+            narrow.region_id = fill.region_id;
+            narrow.surface = fill.surface;
+            narrow.region_id_group = fill.region_id_group;
+            narrow.no_overlap_expolygons = fill.no_overlap_expolygons;
+            narrow.expolygons.assign(std::make_move_iterator(first_narrow), std::make_move_iterator(islands.end()));
+            islands.erase(first_narrow, islands.end());
+            surface_fills.emplace_back(std::move(narrow));
+        }
+    }
+
 	return surface_fills;
 }
 
