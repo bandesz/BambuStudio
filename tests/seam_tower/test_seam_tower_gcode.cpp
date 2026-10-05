@@ -3516,3 +3516,73 @@ TEST_CASE("Tower footprint respects plate-local bed edges and exclusions", "[Sea
     REQUIRE(planner.empty());
     REQUIRE(has_skip_warning(planner));
 }
+
+TEST_CASE("Project loop direction controls the actual outer wall winding", "[LoopPrintDirection][GCode]")
+{
+    auto first_wall = [](const char *direction, bool printer_clockwise) {
+        const std::string gcode = slice_cube({{"wall_loops", 1}, {"loop_print_direction", direction},
+                                               {"print_in_clockwise", printer_clockwise}});
+        Polygon wall;
+        XyPoint pos{};
+        bool outer = false;
+        for (const std::string &line : split_gcode_lines(gcode)) {
+            if (line.find(" FEATURE: ") != std::string::npos) {
+                if (outer && !wall.empty())
+                    break;
+                outer = line.find("Outer wall") != std::string::npos;
+            }
+            const std::string code = gcode_without_comment(line);
+            if (!gcode_is_motion(code))
+                continue;
+            const auto x = gcode_axis_value(code, 'X');
+            const auto y = gcode_axis_value(code, 'Y');
+            if (!(x || y))
+                continue;
+            pos = {x.value_or(pos.x), y.value_or(pos.y)};
+            if (outer && gcode_axis_value(code, 'E'))
+                wall.points.emplace_back(mm(pos.x, pos.y));
+        }
+        REQUIRE(wall.is_valid());
+        return wall.is_clockwise();
+    };
+    REQUIRE(first_wall("clockwise", false));
+    REQUIRE_FALSE(first_wall("counterclockwise", true));
+    REQUIRE(first_wall("printer", true));
+    REQUIRE_FALSE(first_wall("printer", false));
+}
+
+TEST_CASE("Embedded seam headroom follows the project direction at a material joint", "[LoopPrintDirection][GCode]")
+{
+    auto preferred_y = [](const char *direction) {
+        DynamicPrintConfig config = slice_print_config({
+            {"seam_embedded_headroom", 10.}, {"loop_print_direction", direction}, {"print_in_clockwise", false}
+        });
+        Model model;
+        Print print;
+        ModelObject *object = model.add_object();
+        object->name = "joint.stl";
+        object->add_volume(make_cube(20., 20., 2.));
+        ModelVolume *tab = object->add_volume(make_cube(8., 8., 2.));
+        tab->set_offset(Vec3d(24., 10., 1.));
+        tab->config.set("wall_loops", 3);
+        object->add_instance()->set_offset(Vec3d(50., 50., 0.));
+        object->ensure_on_bed();
+        apply_and_slice(model, print, config);
+
+        SeamPlacer placer;
+        placer.init(print, []() {});
+        const auto &layer = placer.m_seam_per_object.at(print.objects().front()).layers.front();
+        // The larger region meets the tab on its right edge at x = 6 mm
+        // in centered object coordinates. Clockwise traversal goes down.
+        float best = 0.f, y = 0.f;
+        for (const auto &point : layer.points)
+            if (point.position.x() < 6.f && point.embedded_headroom > best) {
+                best = point.embedded_headroom;
+                y = point.position.y();
+            }
+        REQUIRE(best > 1.f);
+        return y;
+    };
+    REQUIRE(preferred_y("clockwise") > 0.f);
+    REQUIRE(preferred_y("counterclockwise") < 0.f);
+}
