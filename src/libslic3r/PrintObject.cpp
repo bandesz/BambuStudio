@@ -1634,6 +1634,7 @@ bool PrintObject::invalidate_state_by_config_options(
             steps.emplace_back(posSlice);
         } else if (
                opt_key == "wall_loops"
+            || opt_key == "seam_tower" // Arachne tags inner loops for tower matching.
             || opt_key == "top_one_wall_type"
             || opt_key == "top_area_threshold"
             || opt_key == "only_one_wall_first_layer"
@@ -1878,6 +1879,11 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "seam_placement_away_from_overhangs"
             || opt_key == "seam_embedded_headroom"
             || opt_key == "first_layer_inset_start"
+            || opt_key == "seam_tower_gap"
+            || opt_key == "seam_tower_depth"
+            || opt_key == "seam_tower_length"
+            || opt_key == "seam_tower_in_holes"
+            || opt_key == "seam_tower_min_size"
             || opt_key == "seam_slope_conditional"
             || opt_key == "scarf_angle_threshold"
             || opt_key == "seam_slope_entire_loop"
