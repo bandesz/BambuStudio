@@ -369,6 +369,28 @@ if (APPLE)
     # Xcode generator：只让 Release 配置生成独立 .dSYM，Debug 保持原速
     set(CMAKE_XCODE_ATTRIBUTE_GCC_GENERATE_DEBUGGING_SYMBOLS "YES")
     set(CMAKE_XCODE_ATTRIBUTE_DEBUG_INFORMATION_FORMAT[variant=Release] "dwarf-with-dsym")
+
+    # Xcode may leave the per-configuration flags empty, which CMake
+    # translates to -O0 even in Release. Respect explicit optimization flags
+    # and leave libc++ hardening at the toolchain default for each build.
+    if(CMAKE_GENERATOR STREQUAL "Xcode")
+        foreach(lang C CXX)
+            foreach(config RELEASE RELWITHDEBINFO MINSIZEREL)
+                if(NOT " ${CMAKE_${lang}_FLAGS} ${CMAKE_${lang}_FLAGS_${config}}" MATCHES " -O")
+                    if(config STREQUAL "RELEASE")
+                        string(APPEND CMAKE_${lang}_FLAGS_${config} " -O3")
+                    elseif(config STREQUAL "MINSIZEREL")
+                        string(APPEND CMAKE_${lang}_FLAGS_${config} " -Os")
+                    else()
+                        string(APPEND CMAKE_${lang}_FLAGS_${config} " -O2")
+                    endif()
+                endif()
+            endforeach()
+        endforeach()
+    endif()
+    add_compile_definitions(
+        $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>,$<CONFIG:MinSizeRel>>:NDEBUG>
+    )
 endif ()
 
 if(MSVC)

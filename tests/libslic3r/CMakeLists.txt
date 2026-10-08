@@ -52,9 +52,16 @@ add_test(${_TEST_NAME}_tests ${_TEST_NAME}_tests ${CATCH_EXTRA_ARGS})
 # Narrow target: cut_mesh tests only (full libslic3r_tests has unrelated compile breaks).
 add_executable(libslic3r_cut_mesh_tests
     cut_mesh_catch_main.cpp
-    test_trianglemesh_slicer.cpp)
-target_include_directories(libslic3r_cut_mesh_tests PRIVATE ${CMAKE_SOURCE_DIR}/tests)
-target_link_libraries(libslic3r_cut_mesh_tests PRIVATE test_common libslic3r)
+    test_trianglemesh_slicer.cpp
+    ../narrow_bottom_infill/nanosvg_impl.cpp
+    ${PROJECT_SOURCE_DIR}/src/slic3r/Utils/BBLUtil.cpp
+    ${PROJECT_SOURCE_DIR}/src/slic3r/Utils/Http.cpp)
+set_target_properties(libslic3r_cut_mesh_tests PROPERTIES MACOSX_BUNDLE FALSE)
+target_include_directories(libslic3r_cut_mesh_tests PRIVATE
+    ${PROJECT_SOURCE_DIR}/src
+    ${PROJECT_SOURCE_DIR}/src/slic3r
+    ${PROJECT_SOURCE_DIR}/src/slic3r/Utils)
+target_link_libraries(libslic3r_cut_mesh_tests PRIVATE test_common libslic3r libcurl OpenSSL::SSL OpenSSL::Crypto)
 set_property(TARGET libslic3r_cut_mesh_tests PROPERTY FOLDER "tests")
 if (MSVC)
     target_link_options(libslic3r_cut_mesh_tests PRIVATE /FORCE:UNRESOLVED)

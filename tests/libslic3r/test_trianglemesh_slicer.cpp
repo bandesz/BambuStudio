@@ -104,6 +104,20 @@ size_t count_unmerged_cut_plane_xy_duplicates(const indexed_triangle_set &mesh, 
 
 } // namespace
 
+TEST_CASE("Cut mesh orders nearly aligned vertices with opposite Y order", "[TriangleMeshSlicer][cut]")
+{
+    indexed_triangle_set mesh = its_make_cube(20., 20., 20.);
+    for (Vec3f &vertex : mesh.vertices)
+        if (vertex.x() == 0.f && vertex.y() == 0.f)
+            vertex.x() = 5e-9f;
+    indexed_triangle_set upper, lower;
+    cut_mesh(mesh, 7.f, &upper, &lower);
+    REQUIRE_FALSE(upper.indices.empty());
+    REQUIRE_FALSE(lower.indices.empty());
+    REQUIRE(topology_stats(upper).open_edges == 0);
+    REQUIRE(topology_stats(lower).open_edges == 0);
+}
+
 TEST_CASE("Cut mesh closes intersections just outside the planar epsilon", "[TriangleMeshSlicer][cut]")
 {
     indexed_triangle_set mesh = its_make_cube(20., 20., 20.);

@@ -15,6 +15,7 @@
 #include <deque>
 #include <limits>
 #include <queue>
+#include <tuple>
 #include <mutex>
 #include <unordered_map>
 #include <unordered_set>
@@ -50,10 +51,6 @@ const float epson = 1e-3;
 bool is_equal(float lh, float rh)
 {
     return abs(lh - rh) <= epson;
-}
-
-bool is_equal_for_sort(float lh, float rh) {
-    return abs(lh - rh) <= 1e-8;
 }
 
 bool is_equal(const Vec3f &lh, const Vec3f &rh) { 
@@ -1440,7 +1437,7 @@ static int find_cut_plane_vertex_index(const std::vector<std::pair<Vec2f, int>> 
     };
     auto it = lower_bound_by_predicate(map_vertex_to_index.begin(), map_vertex_to_index.end(),
         [&v](const std::pair<Vec2f, int> &l) {
-            return l.first.x() < v.x() || (is_equal_for_sort(l.first.x(), v.x()) && l.first.y() < v.y());
+            return std::tie(l.first.x(), l.first.y()) < std::tie(v.x(), v.y());
         });
     // The float-aware cut tolerance is wider than the sort key, so candidates sit on either side.
     for (auto cur = it; cur != map_vertex_to_index.end() && cut_plane_axis_equal(cur->first.x(), v.x()); ++ cur)
@@ -2333,12 +2330,11 @@ static constexpr size_t CutTopologyCancelChunk   = 8192;
 
 static void sort_cut_vertex_map(CutVertexMap &map)
 {
+    // Tolerance belongs in the candidate scan. Treating nearby X values
+    // as equal here can make both (a < b) and (b < a) true.
     std::sort(map.begin(), map.end(),
         [](const std::pair<Vec2f, int> &l, const std::pair<Vec2f, int> &r) {
-            return l.first.x() < r.first.x() ||
-                   (is_equal_for_sort(l.first.x(), r.first.x()) &&
-                    (l.first.y() < r.first.y() ||
-                     (is_equal_for_sort(l.first.y(), r.first.y()) && l.second < r.second)));
+            return std::tie(l.first.x(), l.first.y(), l.second) < std::tie(r.first.x(), r.first.y(), r.second);
         });
 }
 
