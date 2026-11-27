@@ -1,3 +1,4 @@
+#include "../AABBTreeLines.hpp"
 #include "../ClipperUtils.hpp"
 #include "../ExPolygon.hpp"
 #include "../Surface.hpp"
@@ -7,7 +8,57 @@
 #include "FillConcentric.hpp"
 #include <libslic3r/ShortestPath.hpp>
 
+#include <algorithm>
+#include <cmath>
+
 namespace Slic3r {
+
+// Both boundary loops are already present. Only space intermediate loops
+// from one side when the hole follows the outer contour at a uniform inset.
+static bool fill_uniform_frame(const ExPolygon &island, coord_t spacing, Polygons &loops)
+{
+    if (island.holes.size() != 1)
+        return false;
+    const Polygon &hole = island.holes.front();
+    // Area divided by mean perimeter measures the perpendicular wall width,
+    // including for rectangular frames whose corner diagonals are longer.
+    const double width = 2. * island.area() / (island.contour.length() + hole.length());
+    const double tolerance = 0.6 * spacing;
+    if (width <= tolerance ||
+        !diff_ex(hole, offset_ex(island.contour, float(tolerance - width))).empty() ||
+        !diff_ex(offset_ex(island.contour, float(-width - tolerance)), Polygons{hole}).empty())
+        return false;
+
+    const int intervals = int(std::lround(width / spacing));
+    if (intervals <= 1)
+        return true;
+
+    // Spread small variations in width across the entire band. Project
+    // each vertex only once, even on a wide or finely tessellated rim.
+    AABBTreeLines::LinesDistancer<Line> edges(hole.lines());
+    std::vector<Vec2d> displacements;
+    displacements.reserve(island.contour.size());
+    for (const Point &p : island.contour.points)
+        displacements.emplace_back(std::get<2>(edges.distance_from_lines_extra<false>(p)) - p.cast<double>());
+
+    const size_t initial_size = loops.size();
+    for (int i = 1; i < intervals; ++i) {
+        Polygon ring;
+        ring.points.reserve(island.contour.size());
+        for (size_t j = 0; j < displacements.size(); ++j) {
+            const Vec2d pt = island.contour.points[j].cast<double>() + displacements[j] * (double(i) / intervals);
+            ring.points.emplace_back(coord_t(std::lround(pt.x())), coord_t(std::lround(pt.y())));
+        }
+        // A chord between projected vertices can cut across a curved hole
+        // or leave a concave contour even when both vertices are inside.
+        if (!island.contains(ring.split_at_first_point())) {
+            loops.resize(initial_size);
+            return false;
+        }
+        loops.emplace_back(std::move(ring));
+    }
+    return true;
+}
 
 void FillConcentric::_fill_surface_single(
     const FillParams                &params, 
@@ -20,6 +71,8 @@ void FillConcentric::_fill_surface_single(
     BoundingBox bounding_box = expolygon.contour.bounding_box();
     
     coord_t min_spacing = scale_(this->spacing);
+    if (min_spacing <= 0 || params.density <= 0.f)
+        return;
     coord_t distance = coord_t(min_spacing / params.density);
     
     if (params.density > 0.9999f && !params.dont_adjust) {
@@ -27,11 +80,48 @@ void FillConcentric::_fill_surface_single(
         this->spacing = unscale<double>(distance);
     }
 
-    Polygons   loops = to_polygons(expolygon);
-    ExPolygons last { std::move(expolygon) };
-    while (! last.empty()) {
-        last = offset2_ex(last, -(distance + min_spacing/2), +min_spacing/2);
-        append(loops, to_polygons(last));
+    Polygons loops = to_polygons(expolygon);
+    if (params.density <= 0.9999f) {
+        ExPolygons last { std::move(expolygon) };
+        while (!last.empty()) {
+            last = offset2_ex(last, -(distance + min_spacing/2), +min_spacing/2);
+            append(loops, to_polygons(last));
+        }
+    } else if (!fill_uniform_frame(expolygon, distance, loops)) {
+        // Process each surviving component independently. A narrow neck can
+        // disappear long before either of the lobes has been filled.
+        ExPolygons pending { std::move(expolygon) };
+        while (!pending.empty()) {
+            ExPolygon island = std::move(pending.back());
+            pending.pop_back();
+            ExPolygons next = offset_ex(island, -float(distance));
+            if (next.empty() && island.holes.empty()) {
+                // Close a core wider than a bead without doubling up the
+                // preceding loop. Five halvings resolve 0.45 mm to 0.014 mm.
+                float lo = 0.f, hi = float(distance);
+                for (int i = 0; i < 5; ++i) {
+                    const float mid = (lo + hi) * 0.5f;
+                    ExPolygons core = offset_ex(island, -mid);
+                    if (core.empty() && i == 0)
+                        break;
+                    if (core.empty())
+                        hi = mid;
+                    else {
+                        lo = mid;
+                        next = std::move(core);
+                    }
+                }
+                append(loops, to_polygons(std::move(next)));
+                continue;
+            }
+            const double area = island.area();
+            for (ExPolygon &part : next) {
+                if (part.area() >= area)
+                    continue;
+                append(loops, to_polygons(part));
+                pending.emplace_back(std::move(part));
+            }
+        }
     }
 
     // generate paths from the outermost to the innermost, to avoid
