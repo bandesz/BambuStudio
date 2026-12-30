@@ -38,7 +38,10 @@ private:
     void OnLeaveWindow(wxMouseEvent &);
     void OnEnterWindow(wxMouseEvent &);
     void OnTimer(wxTimerEvent &event);
-    void Dismiss();
+    void Dismiss() override;
+#ifdef __WXOSX__
+    bool ProcessLeftDown(wxMouseEvent &event) override;
+#endif
 
     void CreateBmps();
     void RecreateUIElements();

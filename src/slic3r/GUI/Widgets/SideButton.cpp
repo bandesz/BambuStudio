@@ -347,7 +347,10 @@ void SideButton::mouseDown(wxMouseEvent& event)
     event.Skip();
     pressedDown = true;
     SetFocus();
-    CaptureMouse();
+    // A popup can repost a press before we see a release. wx stacks captures,
+    // so a second capture would keep routing dialog clicks to this button.
+    if (!HasCapture())
+        CaptureMouse();
 }
 
 void SideButton::mouseReleased(wxMouseEvent& event)

@@ -575,6 +575,26 @@ void FilamentGroupPopup::OnRadioBtn(int idx)
 
 void FilamentGroupPopup::OnTimer(wxTimerEvent &event) { Dismiss(); }
 
+#ifdef __WXOSX__
+bool FilamentGroupPopup::ProcessLeftDown(wxMouseEvent &event)
+{
+    // wx normally reposts an outside press asynchronously. A quick release can
+    // arrive first, leaving the slice button holding capture on the next click.
+    wxWindow *slice = GetParent();
+    const wxPoint screen = ClientToScreen(event.GetPosition());
+    if (wxFindWindowAtPoint(screen) != slice)
+        return false;
+
+    DismissAndNotify();
+    wxMouseEvent press(event);
+    press.SetEventObject(slice);
+    press.SetId(slice->GetId());
+    press.SetPosition(slice->ScreenToClient(screen));
+    slice->HandleWindowEvent(press);
+    return true;
+}
+#endif
+
 void FilamentGroupPopup::Dismiss() {
     m_active = false;
     PopupWindow::Dismiss();
