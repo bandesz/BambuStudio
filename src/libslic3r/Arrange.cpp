@@ -66,28 +66,29 @@ namespace arrangement {
 using namespace libnest2d;
 
 // Older configs without seam_tower* keys are treated as off / 0.
-static coord_t seam_tower_inflation(const DynamicPrintConfig &cfg)
+static SeamTowerMargin seam_tower_margin_from_config(const DynamicPrintConfig &cfg)
 {
     const auto *enabled = cfg.option<ConfigOptionBool>("seam_tower");
     const auto *gap     = cfg.option<ConfigOptionFloat>("seam_tower_gap");
     const auto *depth   = cfg.option<ConfigOptionFloat>("seam_tower_depth");
-    return scaled(seam_tower_arrange_inflation_mm(
-        enabled && enabled->value,
-        gap ? gap->value : 0.,
-        depth ? depth->value : 0.));
+    return {enabled && enabled->value, gap ? gap->value : 0., depth ? depth->value : 0.};
 }
 
-// A virtual polygon never takes the shared print-config margin. A real polygon
-// uses its own margin when one was stored, otherwise the shared print config.
-static coord_t seam_tower_inflation_for(const ArrangePolygon &ap, const DynamicPrintConfig &print_cfg)
+static void apply_seam_tower_clearance(ArrangePolygon &ap, const DynamicPrintConfig &print_cfg, const ArrangeParams &params)
 {
     if (ap.is_virt_object)
-        return 0;
-    if (ap.seam_tower_margin.has_value()) {
-        const SeamTowerMargin &margin = *ap.seam_tower_margin;
-        return scaled(seam_tower_arrange_inflation_mm(margin.enabled, margin.gap, margin.depth));
-    }
-    return seam_tower_inflation(print_cfg);
+        return;
+
+    const SeamTowerMargin margin = ap.seam_tower_margin ? *ap.seam_tower_margin : seam_tower_margin_from_config(print_cfg);
+    const coord_t tower = scaled(seam_tower_arrange_inflation_mm(margin.enabled, margin.gap, margin.depth, params.is_seq_print));
+    if (tower == 0)
+        return;
+    if (const auto *spiral = print_cfg.option<ConfigOptionBool>("spiral_mode"); spiral && spiral->value)
+        return;
+
+    // By layer, the tower can use space already reserved around the object.
+    // By object, the print head still needs clearance beyond the printed tower.
+    ap.inflation = params.is_seq_print ? ap.inflation + tower : std::max(ap.inflation, tower);
 }
 
 // Get the libnest2d types for clipper backend
@@ -161,7 +162,7 @@ void update_selected_items_inflation(ArrangePolygons& selected, const DynamicPri
         // 2. if there is an object with tree support, all objects use the max tree branch radius (brim_max=branch diameter)
         // 3. otherwise, use each object's own brim width
         ap.inflation = params.min_obj_distance != 0 ? params.min_obj_distance / 2 : params.plate_has_tree_support ? scaled(params.brim_max / 2) : scaled(ap.brim_width);
-        ap.inflation += seam_tower_inflation_for(ap, print_cfg);
+        apply_seam_tower_clearance(ap, print_cfg, params);
         // STUDIO: 调用方可通过 params.min_inflation_floor 显式要求"最小可见间隙"。
         // 仅在自动档位（用户没显式设 min_obj_distance）下生效，避免污染显式间距语义。
         // 默认 0 = 关闭，保持各 arrange 路径的旧行为；FillBedJob 会在调用前主动设置。
@@ -191,7 +192,7 @@ void update_unselected_items_inflation(ArrangePolygons& unselected, const Dynami
         ap.inflation = !ap.is_virt_object                                  ? (params.min_obj_distance == 0 ? scaled(ap.brim_width) : params.min_obj_distance / 2) :
                        (ap.is_wipe_tower && params.plate_has_tree_support) ? scaled(params.brim_max / 2) :
                                                                              (ap.is_extrusion_cali_object ? 0 : exclusion_gap);
-        ap.inflation += seam_tower_inflation_for(ap, print_cfg);
+        apply_seam_tower_clearance(ap, print_cfg, params);
     });
 }
 
@@ -1232,6 +1233,181 @@ void arrange(ArrangePolygons &      items,
     });
 }
 
+// A greedy placement can leave unusable strips between identical parts. Try
+// evenly spaced rows in both directions, sliding alternate rows so tapered
+// ends can interlock or leave a pocket for a fixed tower.
+static Points repeated_part_layout(const ExPolygon &part, const BoundingBox &bed, coord_t margin,
+                                   size_t count, const ExPolygons &obstacles, const ArrangeParams &params)
+{
+    const BoundingBox bounds = get_extents(part);
+    const Point room = bed.size() - bounds.size();
+    if (room.x() < 0 || room.y() < 0)
+        return {};
+
+    const auto padded = offset_ex(part, margin, ClipperLib::jtSquare);
+    if (padded.size() != 1)
+        return {};
+    const Point size = get_extents(padded.front()).size();
+    auto fits = [&](const Point &pos, const Points &placed, int x, int y) {
+        if (!obstacles.empty()) {
+            ExPolygon candidate = padded.front();
+            candidate.translate(pos);
+            if (!intersection_ex(candidate, obstacles).empty())
+                return false;
+        }
+        // Rows are ordered along y. Test only nearby copies, using the
+        // candidate's local coordinates so its outline can be reused.
+        for (auto it = placed.rbegin(); it != placed.rend(); ++it) {
+            if (pos[y] - (*it)[y] >= size[y])
+                break;
+            if (std::abs(pos[x] - (*it)[x]) >= size[x])
+                continue;
+            ExPolygon other = padded.front();
+            other.translate(*it - pos);
+            if (!intersection_ex(padded.front(), other).empty())
+                return false;
+        }
+        return true;
+    };
+
+    Points best;
+    for (int x : {X, Y}) {
+        const int y = 1 - x;
+        const size_t cols = std::min(count, size_t(1 + room[x] / size[x]));
+        const size_t needed = (count + cols - 1) / cols;
+        const size_t full_rows = 1 + room[y] / size[y];
+        const coord_t pitch = cols > 1 ? room[x] / (cols - 1) : 0;
+
+        // Bound the search by the plate, even when the job spans many plates.
+        // Try extra rows for staggered copies and cells blocked by a tower.
+        const size_t max_rows = std::min({count, needed + 1, full_rows + 2});
+        for (size_t rows = std::min(needed, full_rows); rows <= max_rows; ++rows) {
+            if (rows * cols <= best.size())
+                continue;
+            for (int shift : {0, 2, 1, 3}) {
+                if (shift && (cols == 1 || rows == 1))
+                    break;
+                Points positions;
+                for (size_t r = 0; r < rows; ++r) {
+                    if (params.stopcondition && params.stopcondition())
+                        return {};
+                    Point pos = bed.min - bounds.min;
+                    pos[y] += rows == 1 ? room[y] / 2 : int64_t(room[y]) * r / (rows - 1);
+                    const coord_t stagger = r % 2 ? int64_t(pitch) * shift / 4 : 0;
+                    for (size_t c = 0; c < cols; ++c) {
+                        const coord_t dx = cols == 1 ? room[x] / 2 : c * pitch + stagger;
+                        if (dx > room[x])
+                            break;
+                        pos[x] = bed.min[x] - bounds.min[x] + dx;
+                        if (!fits(pos, positions, x, y))
+                            continue;
+                        positions.push_back(pos);
+                        if (positions.size() == count)
+                            return positions;
+                    }
+                }
+                if (positions.size() > best.size())
+                    best = std::move(positions);
+            }
+        }
+    }
+    return best;
+}
+
+static void try_repeated_part_rows(std::vector<Item> &items, const ArrangePolygons &parts,
+                                   const ArrangePolygons &fixed, BoundingBox bed, const ArrangeParams &params)
+{
+    if (parts.size() < 2 || params.is_seq_print || params.plate_has_tree_support ||
+        params.align_to_y_axis || params.on_packed || !params.do_final_align)
+        return;
+
+    const auto &first = parts.front();
+    const auto &filaments = first.extrude_id_filament_types;
+    if (std::count_if(filaments.begin(), filaments.end(), [](const auto &f) { return f.second == "TPU"; }) > 1)
+        return;
+    for (const auto &ap : parts) {
+        if (ap.is_virt_object || ap.has_tree_support || ap.locked_plate >= 0 ||
+            ap.rotation != 0 || ap.priority != first.priority ||
+            ap.inflation != first.inflation || ap.brim_width != first.brim_width ||
+            ap.extrude_id_filament_types != first.extrude_id_filament_types ||
+            ap.filament_temp_type != first.filament_temp_type || !(ap.poly == first.poly))
+            return;
+    }
+
+    // The bed already excludes half the support allowance. Keep the other
+    // half at the edge without charging the inter-object gap there too.
+    const coord_t edge = std::max<coord_t>(MIN_SEPARATION, scaled(first.brim_width));
+    bed.offset(-(edge - scaled(first.brim_width / 2) + SCALED_EPSILON));
+    const coord_t requested = std::max<coord_t>(MIN_SEPARATION, (params.min_obj_distance + 1) / 2);
+    const coord_t margin = std::max(requested, first.inflation);
+    // Only relax the extra air gap for seam towers, and only if that
+    // increases capacity over the layout with the full margin.
+    coord_t minimum = std::max({requested, edge, params.min_inflation_floor});
+    for (const auto &ap : parts) {
+        if (!ap.seam_tower_margin || !ap.seam_tower_margin->enabled) {
+            minimum = margin;
+            break;
+        }
+        const auto &tower = *ap.seam_tower_margin;
+        if (ap.inflation != scaled(seam_tower_arrange_inflation_mm(tower.enabled, tower.gap, tower.depth))) {
+            minimum = margin;
+            break;
+        }
+        minimum = std::max(minimum, scaled((tower.gap + tower.depth) / 2));
+    }
+
+    // Keep the greedy placements as a lower bound on each plate. Pull
+    // additional copies from the last plate so we never open another plate
+    // or disturb the remaining copies and their plate-specific obstacles.
+    std::map<int, std::vector<Item *>> plates;
+    for (Item &item : items) {
+        if (item.binId() < 0)
+            return;
+        plates[item.binId()].push_back(&item);
+    }
+    size_t remaining = items.size();
+    for (auto &[plate, group] : plates) {
+        if (remaining == group.size() || (params.stopcondition && params.stopcondition()))
+            break;
+
+        ExPolygons obstacles;
+        for (const auto *regions : {&fixed, &params.excluded_regions, &params.nonprefered_regions}) {
+            for (const auto &ap : *regions) {
+                if (regions == &fixed && ap.bed_idx >= 0 && ap.bed_idx != plate)
+                    continue;
+                if (regions == &fixed && !ap.is_virt_object)
+                    return;
+                auto expanded = offset_ex(ap.transformed_poly(), std::max<coord_t>(MIN_SEPARATION, ap.inflation), ClipperLib::jtSquare);
+                if (expanded.empty())
+                    return;
+                append(obstacles, std::move(expanded));
+            }
+        }
+
+        Points positions = repeated_part_layout(first.poly, bed, margin, remaining, obstacles, params);
+        if (positions.size() < remaining && minimum < margin) {
+            Points tighter = repeated_part_layout(first.poly, bed, minimum, remaining, obstacles, params);
+            if (tighter.size() > positions.size())
+                positions = std::move(tighter);
+        }
+        if (positions.size() > group.size()) {
+            while (group.size() < positions.size()) {
+                auto last = std::prev(plates.end());
+                group.push_back(last->second.back());
+                last->second.pop_back();
+                if (last->second.empty())
+                    plates.erase(last);
+            }
+            for (size_t i = 0; i < group.size(); ++i) {
+                group[i]->binId(plate);
+                group[i]->translation(positions[i]);
+                group[i]->rotation(0.);
+            }
+        }
+        remaining -= group.size();
+    }
+}
+
 template<class BedT>
 void arrange(ArrangePolygons &      arrangables,
              const ArrangePolygons &excludes,
@@ -1252,6 +1428,12 @@ void arrange(ArrangePolygons &      arrangables,
     for (Item &itm : fixeditems) itm.inflate(scaled(-2. * EPSILON));
 
     _arrange(items, fixeditems, to_nestbin(bed), params, params.progressind, params.stopcondition);
+
+    if constexpr (std::is_same_v<BedT, BoundingBox>) {
+        if (items.size() == arrangables.size() &&
+            std::any_of(items.begin(), items.end(), [](const Item &item) { return item.binId() > 0; }))
+            try_repeated_part_rows(items, arrangables, excludes, bed, params);
+    }
 
     for(size_t i = 0; i < items.size(); ++i) {
         Point tr = items[i].translation();

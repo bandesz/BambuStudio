@@ -53,7 +53,7 @@ UI targets: Quality → Seam group in the process/object settings tab. Preview f
 1. Slice → slice succeeds.
 2. The colliding tower is omitted. Warning `Seam tower skipped: not enough space.`
 3. That wall uses a normal seam (and inset start on first layer if enabled).
-4. Arrange with `seam_tower` on leaves `gap + depth` extra clearance around the object versus the setting off.
+4. Arrange two identical parts by layer with default towers and automatic spacing. With no supports, the parts can sit 2.2 mm apart. Facing seams can share space for one tower and trigger the skip warning for the other. At 6 mm spacing, both towers fit.
 
 **Error paths:**
 

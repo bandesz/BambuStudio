@@ -144,7 +144,7 @@ Catch tags are in brackets.
 - UI flow: Flow 4 step 4
 - Verify: `cmake -S . -B build -DSLIC3R_BUILD_TESTS=ON && cmake --build build --target seam_tower_tests && ctest --test-dir build -R seam_tower_tests --output-on-failure`
 - Acceptance:
-  - With `seam_tower` on, arrange inflation is at least `gap + depth` larger than with it off (same brim).
+  - By-layer arrangement starts with `gap + depth / 2` per tower-enabled object. When staggered rows fit more copies on a plate, a pair may share `gap + depth` while preserving requested spacing. Sequential arrangement adds `gap + depth` to the existing clearance.
 - Out of scope: exact polygon arrange
 
 ---
@@ -297,7 +297,7 @@ Catch tags are in brackets.
 - Domain skills: none
 - Acceptance:
   - Key `seam_tower_length` exists with default `4.0` and `min == 0`.
-  - Changing it invalidates G-code. It does **not** add to arrange inflation (still `gap + depth`).
+  - Changing it invalidates G-code. It does **not** add to arrange inflation.
   - Seam tab shows **Seam tower length** with gap/depth when `seam_tower` is on.
 - Out of scope: island geometry, fill
 

@@ -70,8 +70,10 @@ Travel *to* the tower before printing it, and travels between the tower's own lo
 
 ## Arrange
 
-When `seam_tower` is true for an object, arrange inflation includes an extra `seam_tower_gap + seam_tower_depth` (mm) on top of the existing brim inflation. Not a new public function.
+For by-layer printing, Arrange first reserves `seam_tower_gap + seam_tower_depth / 2` mm per object, reusing existing spacing or support clearance. Sequential printing adds the full `seam_tower_gap + seam_tower_depth` to the existing clearance. Both rules apply to moving and fixed objects. Spiral vase and zero-depth towers reserve no extra space.
+
+If identical footprints span multiple rectangular plates, by-layer Arrange also tries straight and staggered rows on each plate. Whenever a layout fits more copies, Arrange moves the extra copies from the last plate, leaving the other placements there intact. A pair can share a single `seam_tower_gap + seam_tower_depth` allowance if that improves capacity while preserving the requested object spacing and support allowance. The slicer may skip a tower that conflicts with its neighbor.
 
 ## Invalidation
 
-Changing any of the six keys invalidates G-code generation the same way `first_layer_inset_start` does (`Print.cpp` / `PrintObject.cpp` seam-related opt keys). Geometry keys that change plate footprint (`gap`, `depth`, `in_holes`, `min_size`, enable) also invalidate arrange clearance. **Length does not change arrange inflation** (still `gap + depth`).
+Changing any of the six keys invalidates G-code generation the same way `first_layer_inset_start` does (`Print.cpp` / `PrintObject.cpp` seam-related opt keys). Geometry keys that change plate footprint (`gap`, `depth`, `in_holes`, `min_size`, enable) also invalidate arrange clearance. **Length does not change arrange inflation.**

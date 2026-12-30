@@ -354,9 +354,13 @@ std::vector<SeamTowerStack> cluster_seam_tower_stacks(
     return stacks;
 }
 
-coordf_t seam_tower_arrange_inflation_mm(bool enabled, double gap_mm, double depth_mm)
+coordf_t seam_tower_arrange_inflation_mm(bool enabled, double gap_mm, double depth_mm, bool is_seq_print)
 {
-    return enabled ? gap_mm + depth_mm : 0;
+    if (!enabled || depth_mm <= 0.)
+        return 0.;
+    // For matching neighbors, share one tower's depth but keep an air gap at
+    // each wall. The planner skips conflicting towers once seam positions are known.
+    return gap_mm + (is_seq_print ? depth_mm : depth_mm / 2.);
 }
 
 } // namespace Slic3r

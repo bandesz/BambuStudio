@@ -332,33 +332,9 @@ TEST_CASE("Arrange inflation helper is zero when seam tower is off", "[SeamTower
     REQUIRE(seam_tower_arrange_inflation_mm(false, 0.1, 2.0) == 0.0);
 }
 
-TEST_CASE("Arrange inflation helper is gap plus depth when seam tower is on", "[SeamTower]")
+TEST_CASE("By-layer arrange shares one tower depth and keeps a gap at each wall", "[SeamTower]")
 {
-    REQUIRE(seam_tower_arrange_inflation_mm(true, 0.1, 2.0) == Approx(2.1));
-}
-
-static coord_t arrange_inflation_mm(bool enabled, double brim_mm, double gap_mm, double depth_mm)
-{
-    arrangement::ArrangePolygon ap;
-    ap.brim_width = brim_mm;
-    arrangement::ArrangePolygons selected{ap};
-    DynamicPrintConfig cfg;
-    cfg.set_key_value("seam_tower", new ConfigOptionBool(enabled));
-    cfg.set_key_value("seam_tower_gap", new ConfigOptionFloat(gap_mm));
-    cfg.set_key_value("seam_tower_depth", new ConfigOptionFloat(depth_mm));
-    arrangement::ArrangeParams params;
-    arrangement::update_selected_items_inflation(selected, cfg, params);
-    return selected.front().inflation;
-}
-
-TEST_CASE("Arrange inflation is at least gap plus depth larger when seam tower is on", "[SeamTower]")
-{
-    const double brim  = 5.0;
-    const double gap   = 0.1;
-    const double depth = 2.0;
-    const coord_t off  = arrange_inflation_mm(false, brim, gap, depth);
-    const coord_t on   = arrange_inflation_mm(true, brim, gap, depth);
-    REQUIRE(on >= off + scaled(gap + depth));
+    REQUIRE(seam_tower_arrange_inflation_mm(true, 0.1, 2.0) == Approx(1.1));
 }
 
 static coord_t unselected_arrange_inflation(
@@ -383,17 +359,94 @@ static DynamicPrintConfig seam_tower_arrange_config(bool enabled, double gap_mm,
     return cfg;
 }
 
-TEST_CASE("Unselected arrange inflation is at least gap plus depth larger when seam tower is on", "[SeamTower]")
+TEST_CASE("Arrange fits two objects with seam towers inside the requested spacing", "[SeamTower]")
 {
-    const double brim  = 5.0;
-    const double gap   = 0.1;
-    const double depth = 2.0;
-    const coord_t off  = unselected_arrange_inflation(seam_tower_arrange_config(false, gap, depth), brim, false, false);
-    const coord_t on   = unselected_arrange_inflation(seam_tower_arrange_config(true, gap, depth), brim, false, false);
-    REQUIRE(on >= off + scaled(gap + depth));
+    arrangement::ArrangePolygons objects(2);
+    for (auto &object : objects) {
+        object.bed_idx = 0;
+        object.poly.contour = square_contour_mm(20.);
+        object.extrude_id_filament_types.emplace(1, "PLA");
+    }
+    const double requested = GENERATE(0., 6.);
+    const bool shared = requested == 0.;
+    const double spacing = shared ? 2.2 : requested;
+    arrangement::ArrangeParams params{scaled(requested)};
+    params.parallel = false;
+    arrangement::update_selected_items_inflation(objects, seam_tower_arrange_config(true, 0.1, 2.), params);
+
+    // Allow 1 mm of slack beyond two inflated squares, too little for double counting.
+    const BoundingBox bed(mm(0, 0), mm(41 + 2 * spacing, 32));
+    arrangement::arrange(objects, bed, params);
+    REQUIRE(objects[0].bed_idx == 0);
+    REQUIRE(objects[1].bed_idx == 0);
+
+    ExPolygon left = objects[0].transformed_poly(), right = objects[1].transformed_poly();
+    if (get_extents(left).min.x() > get_extents(right).min.x())
+        std::swap(left, right);
+    const BoundingBox a = get_extents(left), b = get_extents(right);
+    REQUIRE(unscaled<double>(b.min.x() - a.max.x()) == Approx(spacing).margin(0.01));
+
+    // Place both seams opposite one another on the actual arranged contours.
+    const coord_t y = (a.center().y() + b.center().y()) / 2;
+    SeamTowerParams tower = enabled_params();
+    tower.plate_bbox = bed;
+    tower.collision_polygons = {left, right};
+    SeamTowerPlanner planner;
+    planner.build({{0, 0, Point(a.max.x(), y), left.contour, false},
+                   {1, 0, Point(b.min.x(), y), right.contour, false}}, tower);
+    REQUIRE(planner.take_unprinted_towers(0, nullptr, Point(0, 0)).size() == (shared ? 1 : 2));
+    REQUIRE(has_skip_warning(planner) == shared);
 }
 
-TEST_CASE("Unselected virtual wipe tower does not gain seam tower gap plus depth", "[SeamTower]")
+TEST_CASE("Arrange reuses existing clearance for seam towers on moving and fixed objects", "[SeamTower]")
+{
+    const auto cfg = seam_tower_arrange_config(true, 0.1, 2.);
+    arrangement::ArrangePolygons selected(1), fixed(1);
+    arrangement::ArrangeParams params;
+    coord_t expected = scaled(1.1);
+
+    SECTION("Automatic spacing keeps the tower allowance above the Fill Bed minimum") {
+        params.min_inflation_floor = scaled(0.5);
+    }
+    SECTION("Larger support allowance covers the tower") {
+        selected.front().brim_width = fixed.front().brim_width = 5.;
+        expected = scaled(5.);
+    }
+    SECTION("Small explicit spacing still leaves room for one tower") {
+        params.min_obj_distance = scaled(2.);
+    }
+    SECTION("Large explicit spacing covers the tower") {
+        params.min_obj_distance = scaled(6.);
+        expected = params.min_obj_distance / 2;
+    }
+    SECTION("Sequential printing needs head clearance beyond the tower") {
+        params.is_seq_print = true;
+        params.min_obj_distance = scaled(30.);
+        expected = params.min_obj_distance / 2 + scaled(2.1);
+    }
+
+    arrangement::update_selected_items_inflation(selected, cfg, params);
+    arrangement::update_unselected_items_inflation(fixed, cfg, params);
+    REQUIRE(selected.front().inflation == expected);
+    REQUIRE(fixed.front().inflation == expected);
+}
+
+TEST_CASE("Arrange reserves no space when the planner cannot generate a tower", "[SeamTower]")
+{
+    auto cfg = seam_tower_arrange_config(true, 1.5, 2.);
+    SECTION("Zero depth leaves no island even with a gap") {
+        cfg.set_key_value("seam_tower_depth", new ConfigOptionFloat(0.));
+    }
+    SECTION("Spiral vase skips all towers") {
+        cfg.set_key_value("spiral_mode", new ConfigOptionBool(true));
+    }
+    arrangement::ArrangePolygons selected(1);
+    arrangement::ArrangeParams params;
+    arrangement::update_selected_items_inflation(selected, cfg, params);
+    REQUIRE(selected.front().inflation == 0);
+}
+
+TEST_CASE("Unselected virtual wipe tower ignores seam tower clearance", "[SeamTower]")
 {
     const double brim  = 5.0;
     const double gap   = 0.1;
@@ -426,9 +479,9 @@ static coord_t selected_arrange_inflation(
     return selected.front().inflation;
 }
 
-TEST_CASE("Selected virtual wipe tower does not gain seam tower gap plus depth", "[SeamTower]")
+TEST_CASE("Selected virtual wipe tower ignores seam tower clearance", "[SeamTower]")
 {
-    const double brim  = 5.0;
+    const double brim  = 0.0;
     const double gap   = 0.1;
     const double depth = 2.0;
     const coord_t off = selected_arrange_inflation(seam_tower_arrange_config(false, gap, depth), brim, true, true);
@@ -456,7 +509,7 @@ static arrangement::ArrangePolygon polygon_with_seam_tower_margin(double brim_mm
 
 TEST_CASE("Selected arrange inflation uses each polygon's own seam tower margin", "[SeamTower]")
 {
-    const double brim  = 5.0;
+    const double brim  = 1.0;
     const double gap   = 0.1;
     const double depth = 2.0;
     // Process preset is on, with a different gap and depth than either object.
@@ -470,24 +523,24 @@ TEST_CASE("Selected arrange inflation uses each polygon's own seam tower margin"
     arrangement::update_selected_items_inflation(selected, preset, params);
 
     const coord_t brim_inflation = scaled(brim);
-    REQUIRE(selected[0].inflation == brim_inflation + scaled(seam_tower_arrange_inflation_mm(true, gap, depth)));
+    REQUIRE(selected[0].inflation == scaled(gap + depth / 2));
     REQUIRE(selected[1].inflation == brim_inflation);
 }
 
 TEST_CASE("Selected object override on grows when the process preset has seam tower off", "[SeamTower]")
 {
-    const double brim  = 5.0;
+    const double brim  = 1.0;
     const double gap   = 0.1;
     const double depth = 2.0;
     arrangement::ArrangePolygons selected{polygon_with_seam_tower_margin(brim, true, gap, depth)};
     arrangement::ArrangeParams params;
     arrangement::update_selected_items_inflation(selected, seam_tower_arrange_config(false, gap, depth), params);
-    REQUIRE(selected.front().inflation == scaled(brim) + scaled(seam_tower_arrange_inflation_mm(true, gap, depth)));
+    REQUIRE(selected.front().inflation == scaled(gap + depth / 2));
 }
 
 TEST_CASE("Unselected arrange inflation uses each polygon's own seam tower margin", "[SeamTower]")
 {
-    const double brim  = 5.0;
+    const double brim  = 1.0;
     const double gap   = 0.1;
     const double depth = 2.0;
     const DynamicPrintConfig preset = seam_tower_arrange_config(true, 9.0, 9.0);
@@ -500,7 +553,7 @@ TEST_CASE("Unselected arrange inflation uses each polygon's own seam tower margi
     arrangement::update_unselected_items_inflation(unselected, preset, params);
 
     const coord_t brim_inflation = scaled(brim);
-    REQUIRE(unselected[0].inflation == brim_inflation + scaled(seam_tower_arrange_inflation_mm(true, gap, depth)));
+    REQUIRE(unselected[0].inflation == scaled(gap + depth / 2));
     REQUIRE(unselected[1].inflation == brim_inflation);
 }
 
@@ -513,6 +566,107 @@ static DynamicPrintConfig arrange_instance_config(bool seam_tower_on, double gap
     cfg.set_key_value("seam_tower_gap", new ConfigOptionFloat(gap_mm));
     cfg.set_key_value("seam_tower_depth", new ConfigOptionFloat(depth_mm));
     return cfg;
+}
+
+TEST_CASE("Arrange uses the requested spacing between copies independently of the bed edge", "[Arrange]")
+{
+    arrangement::ArrangePolygon part;
+    part.bed_idx = 0;
+    part.poly.contour = square_contour_mm(47.);
+    part.extrude_id_filament_types.emplace(1, "PLA");
+    arrangement::ArrangePolygons parts(4, part);
+    arrangement::ArrangeParams params{scaled(4.)};
+    arrangement::update_selected_items_inflation(parts, DynamicPrintConfig{}, params);
+    const BoundingBox bed(mm(0, 0), mm(100.5, 100.5));
+    arrangement::arrange(parts, bed, params);
+
+    const BoundingBox safe(mm(1, 1), mm(99.5, 99.5));
+    ExPolygons occupied;
+    for (const auto &ap : parts) {
+        REQUIRE(ap.bed_idx == 0);
+        const auto shape = ap.transformed_poly();
+        REQUIRE(safe.contains(get_extents(shape)));
+        const auto padded = offset_ex(shape, scale_(2.));
+        REQUIRE(intersection_ex(occupied, padded).empty());
+        append(occupied, padded);
+    }
+}
+
+TEST_CASE("Only snug supports without a raft use the configured support expansion", "[Arrange]")
+{
+    auto cfg = arrange_instance_config(false, 0., 0.);
+    cfg.set_key_value("enable_support", new ConfigOptionBool(true));
+    cfg.set_key_value("support_expansion", new ConfigOptionFloat(1.5));
+    cfg.set_key_value("raft_first_layer_expansion", new ConfigOptionFloat(0.5));
+    Model model;
+    auto *object = model.add_object();
+    object->add_volume(make_cube(10, 10, 10));
+    auto *instance = object->add_instance();
+    REQUIRE(get_instance_arrange_poly(instance, cfg).brim_width == 6.);
+    cfg.set_key_value("support_style", new ConfigOptionEnum<SupportMaterialStyle>(smsSnug));
+    REQUIRE(get_instance_arrange_poly(instance, cfg).brim_width == 2.);
+    object->config.set_key_value("raft_first_layer_expansion", new ConfigOptionFloat(-1.));
+    REQUIRE(get_instance_arrange_poly(instance, cfg).brim_width == 3.5);
+    object->config.set_key_value("raft_layers", new ConfigOptionInt(1));
+    REQUIRE(get_instance_arrange_poly(instance, cfg).brim_width == 6.);
+    object->config.erase("raft_layers");
+    object->config.set_key_value("support_style", new ConfigOptionEnum<SupportMaterialStyle>(smsGrid));
+    REQUIRE(get_instance_arrange_poly(instance, cfg).brim_width == 6.);
+}
+
+TEST_CASE("Arrange staggers repeated footprints around a fixed prime tower without rotation", "[Arrange][SeamTower]")
+{
+    const double spacing = GENERATE(0., 5., 8.);
+    const size_t copies = GENERATE(8, 9, 16, 17);
+    auto cfg = arrange_instance_config(true, 1., 4.);
+    cfg.set_key_value("enable_support", new ConfigOptionBool(true));
+    cfg.set_key_value("support_style", new ConfigOptionEnum<SupportMaterialStyle>(smsSnug));
+    cfg.set_key_value("support_expansion", new ConfigOptionFloat(1.));
+    cfg.set_key_value("printable_area", new ConfigOptionPoints({{20.5, 0}, {256, 0}, {256, 256}, {20.5, 256}}));
+    Model model;
+    auto *object = model.add_object();
+    object->add_volume(make_cube(20, 20, 11));
+    auto part = get_instance_arrange_poly(object->add_instance(), cfg);
+    // Off-center origin, with chamfered ends that allow adjacent rows to interlock.
+    part.poly.contour = Polygon{Points{mm(-28.53, -19), mm(8.71, -42.24), mm(45.95, -19),
+                                     mm(45.95, 19), mm(8.71, 42.24), mm(-28.53, 19)}};
+    arrangement::ArrangePolygons items(copies, part), fixed(4);
+    for (size_t i = 0; i < fixed.size(); ++i) {
+        fixed[i].bed_idx = int(i);
+        fixed[i].is_virt_object = fixed[i].is_wipe_tower = true;
+        fixed[i].poly.contour = square_from_to_mm(-2, -2, 37, 27);
+        fixed[i].translation = mm(i % 2 ? 216.5 : 35.5, 111.58);
+    }
+    arrangement::ArrangeParams params{scaled(spacing)};
+    params.allow_rotations = false;
+    arrangement::update_arrange_params(params, cfg, items);
+    arrangement::update_selected_items_inflation(items, cfg, params);
+    arrangement::update_unselected_items_inflation(fixed, cfg, params);
+    arrangement::arrange(items, fixed, arrangement::get_shrink_bedpts(cfg, params), params);
+
+    CAPTURE(spacing, copies);
+    std::vector<size_t> counts(fixed.size());
+    std::vector<ExPolygons> occupied(fixed.size());
+    // The greedy placer shrinks fixed obstacles by 2 * EPSILON before packing.
+    for (size_t i = 0; i < fixed.size(); ++i)
+        occupied[i] = offset_ex(fixed[i].transformed_poly(), fixed[i].inflation - 3 * SCALED_EPSILON, ClipperLib::jtSquare);
+    const BoundingBox safe(mm(21.5, 1), mm(255, 255));
+    for (const auto &item : items) {
+        REQUIRE(size_t(item.bed_idx) < fixed.size());
+        ++counts[item.bed_idx];
+        REQUIRE(item.rotation == 0.);
+        const auto shape = item.transformed_poly();
+        REQUIRE(safe.contains(get_extents(shape)));
+        const auto padded = offset_ex(shape, scaled(std::max(5., spacing) / 2 - EPSILON), ClipperLib::jtSquare);
+        REQUIRE(intersection_ex(occupied[item.bed_idx], padded).empty());
+        append(occupied[item.bed_idx], padded);
+    }
+    if (spacing == 8.) {
+        REQUIRE(counts.front() < 8);
+    } else {
+        for (size_t i = 0; i < (copies + 7) / 8; ++i)
+            REQUIRE(counts[i] == std::min<size_t>(8, copies - 8 * i));
+    }
 }
 
 TEST_CASE("get_instance_arrange_poly stores the object seam tower margin over the process preset", "[SeamTower]")

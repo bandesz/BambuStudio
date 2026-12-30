@@ -46,7 +46,7 @@ Additive `PrintObjectConfig` keys under Quality / Seam (`seam_tower`, `seam_towe
 
 1. **Geometry library** — offset strip, caps, overhang clip, rectangle fallback, hole/min-size skip
 2. **Clustering** — stable stacks from seam points; columns from the first seam through the last, with no pad underneath
-3. **Planner + collision + arrange** — wire to `SeamPlacer`, skip-and-warn, inflate arrange by gap+depth
+3. **Planner + collision + arrange** — wire to `SeamPlacer`, skip-and-warn, share tower space during by-layer arrangement
 4. **G-code pairing** — `erSeamTower` emit, retract then travel, skip inset start
 5. **Settings, preview, UI** — config keys, Seam tab, role colour/legend, spiral-vase disable
 6. **Wall order and first-seam column** — outer wall last, end next to the wall start, column from the first seam through the last

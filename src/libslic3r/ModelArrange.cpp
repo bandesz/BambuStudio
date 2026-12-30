@@ -159,9 +159,7 @@ ArrangePolygon get_instance_arrange_poly(ModelInstance* instance, const Slic3r::
     auto obj = instance->get_object();
 
     ap.brim_width = 0.0;
-    // For by-layer printing, need to shrink bed a little, so the support won't go outside bed.
-    // We set it to 5mm because that's how much a normal support will grow by default.
-    // normal support 5mm, other support 22mm, no support 0mm
+    // Estimate how far support may extend beyond the projected object.
     auto supp_type_ptr = obj->get_config_value<ConfigOptionBool>(config, "enable_support");
     auto support_type_ptr = obj->get_config_value<ConfigOptionEnum<SupportType>>(config, "support_type");
     auto support_type = support_type_ptr->value;
@@ -169,9 +167,17 @@ ArrangePolygon get_instance_arrange_poly(ModelInstance* instance, const Slic3r::
     auto raft_first_layer_expansion_ptr = obj->get_config_value<ConfigOptionFloat>(config, "raft_first_layer_expansion");
     float raft_expansion                = raft_first_layer_expansion_ptr ? raft_first_layer_expansion_ptr->getFloat() : 0.0;
 
-    if (enable_support && (support_type == stNormalAuto || support_type == stNormal))
+    if (enable_support && (support_type == stNormalAuto || support_type == stNormal)) {
         ap.brim_width = 6.0;
-    else if (enable_support) {
+        // Snug support follows the overhang instead of growing to the grid.
+        // Keep the conservative estimate for grids, rafts and older presets.
+        const auto *style = obj->get_config_value<ConfigOptionEnum<SupportMaterialStyle>>(config, "support_style");
+        const auto *expansion = obj->get_config_value<ConfigOptionFloat>(config, "support_expansion");
+        const auto *raft = obj->get_config_value<ConfigOptionInt>(config, "raft_layers");
+        if (style && style->value == smsSnug && expansion && (!raft || raft->value == 0))
+            // Automatic first-layer expansion adds 2 mm in SupportCommon.
+            ap.brim_width = std::max(1., expansion->value) + (raft_expansion < 0.f ? 2.f : raft_expansion);
+    } else if (enable_support) {
         ap.brim_width = std::max(24.0f, raft_expansion); // 2*MAX_BRANCH_RADIUS_FIRST_LAYER
         ap.has_tree_support = true;
     }

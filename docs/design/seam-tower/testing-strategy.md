@@ -14,6 +14,7 @@ This is libslic3r + wx settings, not a LiveView app. There is no Phoenix UI-flow
 | 3 Holes on | Ring large enough → island inside the hole | geometry tests |
 | 3 Holes skip | Ring below `min_size` → empty polygon | geometry tests |
 | 3 Holes off | `in_holes=false` → no hole island even if it fits | planner or geometry |
+| 4 Arrange | Two squares share a 2.2 mm gap in automatic mode and fit both towers at 6 mm spacing. Sequential printing retains full clearance. | `tests/seam_tower/test_seam_tower_collision.cpp` |
 | 4 Collision | Two squares closer than gap+depth → at most one of the facing towers; skip result empty | `tests/seam_tower/test_seam_tower_collision.cpp` |
 | 4 Collision (Print path) | Two objects, two instances, and same-instance supports skip colliding towers | `tests/seam_tower/test_seam_tower_gcode.cpp` |
 | 5 Inset start | Both flags on → first-layer G-code has `seam tower` and no `inset start` for that wall | gcode tests |
@@ -49,6 +50,7 @@ None of the Phoenix/Ash skills apply. Geometry tests follow the same Catch2 styl
 - [x] Flow 2 default strip dimensions
 - [x] Flow 3 hole on / hole skip / holes off
 - [x] Flow 4 collision skip
+- [x] Flow 4 by-layer packing and sequential clearance
 - [x] Flow 5 inset skipped vs kept
 - [x] Flow 6 cluster jump + overhang rectangle
 - [x] Flow 6 column matches the seam: present from the first seam layer through the last, absent entirely when any layer in that range fails

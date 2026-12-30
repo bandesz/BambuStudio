@@ -70,10 +70,9 @@ std::vector<SeamTowerStack> cluster_seam_tower_stacks(
     coord_t                             depth,
     coord_t                             line_width);
 
-// Extra arrange clearance (mm) so two objects keep gap+depth between walls.
-// Zero when the feature is off. Conservative: exact tower polygons are unknown
-// at arrange time.
-coordf_t seam_tower_arrange_inflation_mm(bool enabled, double gap_mm, double depth_mm);
+// Per-object arrange allowance (mm). By layer, neighbors share the depth of
+// one tower. Sequential printing reserves the full reach on each object.
+coordf_t seam_tower_arrange_inflation_mm(bool enabled, double gap_mm, double depth_mm, bool is_seq_print = false);
 
 } // namespace Slic3r
 
