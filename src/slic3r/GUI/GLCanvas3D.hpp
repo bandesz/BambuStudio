@@ -351,6 +351,7 @@ class GLCanvas3D
             Point start_position_2D;
             Vec3d start_position_3D;
             int move_volume_idx;
+            int pending_volume_idx = -1;
             bool move_requires_threshold;
             Point move_start_threshold_position_2D;
 
@@ -1404,6 +1405,7 @@ private:
     // Selection bbox center, else current plate center. Nullopt if neither is available.
     std::optional<Vec3d> _get_camera_orbit_target() const;
     bool _allow_canvas_drag_move() const;
+    void _select_clicked_volume(int volume_idx, bool ctrl_down, bool alt_down);
     void _refresh_if_shown_on_screen();
     // Shared body of the idle-driven UI-state refresh + render. Returns true if
     // another frame is wanted (camera/imgui/3d-mouse still animating). Driven by

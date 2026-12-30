@@ -1,5 +1,6 @@
 #include "libslic3r/libslic3r.h"
 #include "GLCanvas3D.hpp"
+#include "SelectionDrag.hpp"
 #include "WipeTowerPlacement.hpp"
 #include "Overview/AssemblyStepsUtils.hpp"
 #include "Overview/OverviewUtils.hpp"
@@ -5754,6 +5755,61 @@ void GLCanvas3D::on_gesture(wxGestureEvent &evt)
     m_dirty = true;
 }
 
+void GLCanvas3D::_select_clicked_volume(int volume_idx, bool ctrl_down, bool alt_down)
+{
+    const bool already_selected = m_selection.contains_volume(volume_idx);
+    Selection::IndicesList curr_idxs = m_selection.get_volume_idxs();
+    if (ctrl_down)
+        m_selection.set_mode(Selection::Instance);
+
+    if (already_selected && ctrl_down)
+        m_selection.remove(volume_idx);
+    else if (alt_down) {
+        if (m_selection.is_single_full_object()) {
+            m_selection.clear();
+            curr_idxs.clear();
+        }
+        std::vector<int> volume_idxs(curr_idxs.begin(), curr_idxs.end());
+        if (!already_selected)
+            volume_idxs.push_back(volume_idx);
+
+        const bool same_object = is_in_same_model_object(volume_idxs);
+        if (!same_object)
+            m_selection.clear();
+
+        const auto idx = static_cast<unsigned int>(volume_idx);
+        if (already_selected && same_object)
+            m_selection.remove_volumes(Selection::Volume, {idx});
+        else
+            m_selection.add_volumes(Selection::Volume, {idx}, false);
+    }
+    else if (m_selection.get_mode() == Selection::Volume && !already_selected && !curr_idxs.empty() &&
+             m_selection.get_volume(*curr_idxs.begin())->object_idx() == m_selection.get_volume(volume_idx)->object_idx()) {
+        // Pick another part of the same object without switching to instance selection.
+        m_selection.clear();
+        m_selection.add_volumes(Selection::Volume, {static_cast<unsigned int>(volume_idx)}, false);
+    }
+    else
+        m_selection.add(volume_idx, !ctrl_down, true);
+
+    // Mirror the freshly-updated canvas selection onto the
+    // assembly tree view rows while that tree view is open.
+    if (m_canvas_type == ECanvasType::CanvasAssembleView && m_assembly_steps)
+        m_assembly_steps->sync_tree_ui_selection_from_canvas();
+
+    // propagate event through callback
+    if (curr_idxs != m_selection.get_volume_idxs()) {
+        if (m_selection.is_empty())
+            m_gizmos.reset_all_states();
+        else
+            m_gizmos.refresh_on_off_state();
+
+        m_gizmos.update_data();
+        post_event(SimpleEvent(EVT_GLCANVAS_OBJECT_SELECT));
+        m_dirty = true;
+    }
+}
+
 void GLCanvas3D::on_mouse(wxMouseEvent& evt)
 {
     if (!m_initialized || !_set_current(true))
@@ -6020,111 +6076,48 @@ void GLCanvas3D::on_mouse(wxMouseEvent& evt)
                         !m_hover_volume_idxs.empty() ? SelectionOrigin::GLVolume : SelectionOrigin::None);
                 }
 
-                if (m_picking_enabled && (m_gizmos.is_allow_multi_select_parts_or_objects() || !evt.CmdDown()) && (!m_hover_volume_idxs.empty())) {
-                    if (evt.LeftDown() && !m_hover_volume_idxs.empty()) {
-                        if (m_canvas_type == ECanvasType::CanvasAssembleView)
-                            m_assembly_steps->set_selection_origin(SelectionOrigin::GLVolume);
-                        int volume_idx = get_first_hover_volume_idx();
-                        bool already_selected = m_selection.contains_volume(volume_idx);
-                        bool ctrl_down = evt.CmdDown();
-                        if (ctrl_down) {
-                            m_selection.set_mode(Selection::Instance);
-                        }
-                        bool alt_down  = evt.AltDown();
-                        Selection::IndicesList curr_idxs = m_selection.get_volume_idxs();
-                        if (already_selected && ctrl_down)
-                            m_selection.remove(volume_idx);
-                        else if (alt_down) {//support  select multi parts
-                            if (m_selection.is_single_full_object()) {
-                                m_selection.clear();
-                                curr_idxs.clear();
-                            }
-                            Selection::EMode mode = Selection::Volume;
-                            std::vector<int> volume_idxs;
-                            for (auto idx : curr_idxs) {
-                                volume_idxs.emplace_back(idx);
-                            }
-                            if (already_selected) {
-                                if (!is_in_same_model_object(volume_idxs)) {
-                                    m_selection.clear();
-                                    m_selection.add_volumes(mode, {(unsigned int) volume_idx}, false);
-                                } else {
-                                    m_selection.remove_volumes(mode, {(unsigned int) volume_idx});
-                                }
-                            } else {
-                                volume_idxs.emplace_back(volume_idx);
-                                if (!is_in_same_model_object(volume_idxs)) {
-                                    m_selection.clear();
-                                }
-                                m_selection.add_volumes(mode, {(unsigned int) volume_idx}, false);
-                            }
-                        }
-                        else {
-                            bool change_another_part = false;
-                            auto cur_selection_mode = m_selection.get_mode();
-                            if (cur_selection_mode == Selection::Volume && !alt_down && !already_selected && curr_idxs.size() > 0) {
-                                std::vector<int> volume_idxs;
-                                for (auto idx : curr_idxs) { volume_idxs.emplace_back(idx); }
-                                auto temp_gl_volume        = m_selection.get_volume(volume_idx);
-                                auto new_select_object_idx = temp_gl_volume->object_idx();
-                                auto first_gl_volume       = m_selection.get_volume(volume_idxs[0]);
-                                if (first_gl_volume->object_idx() == new_select_object_idx) {
-                                    Selection::EMode mode = Selection::Volume;
-                                    m_selection.clear();
-                                    m_selection.add_volumes(mode, {(unsigned int) volume_idx}, false);
-                                    change_another_part = true;
-                                }
-                            }
-                            if (!change_another_part) {
-                                m_selection.add(volume_idx, !ctrl_down, true);
-                                m_mouse.drag.move_requires_threshold = !already_selected;
-                                if (already_selected)
-                                    m_mouse.set_move_start_threshold_position_2D_as_invalid();
-                                else
-                                    m_mouse.drag.move_start_threshold_position_2D = pos;
-                            }
-                        }
+                const int volume_idx = get_first_hover_volume_idx();
+                const bool already_selected = volume_idx >= 0 && m_selection.contains_volume(volume_idx);
+                const bool can_move = evt.LeftDown() && !evt.AltDown() && m_moving_enabled && m_mouse.drag.move_volume_idx == -1 &&
+                                      (!any_gizmo_active || !evt.CmdDown()) && _allow_canvas_drag_move();
 
-                        // Mirror the freshly-updated canvas selection onto the
-                        // assembly tree view rows while that tree view is open.
-                        if (m_canvas_type == ECanvasType::CanvasAssembleView && m_assembly_steps)
-                            m_assembly_steps->sync_tree_ui_selection_from_canvas();
-
-                        // propagate event through callback
-                        if (curr_idxs != m_selection.get_volume_idxs()) {
-                            if (m_selection.is_empty())
-                                m_gizmos.reset_all_states();
-                            else
-                                m_gizmos.refresh_on_off_state();
-
-                            m_gizmos.update_data();
-                            post_event(SimpleEvent(EVT_GLCANVAS_OBJECT_SELECT));
-                            m_dirty = true;
-                        }
-                    }
+                std::optional<Vec3d> start;
+                if (can_move && volume_idx >= 0) {
+                    BoundingBoxf3 volume_bbox = m_volumes.volumes[volume_idx]->transformed_bounding_box();
+                    volume_bbox.offset(1.0);
+                    const Camera& camera = wxGetApp().plater()->get_picking_camera();
+                    const Vec3d hit = _mouse_to_3d(camera, { 0, 1 }, nullptr, OpenGLManager::s_picking_frame);
+                    if (volume_bbox.contains(hit))
+                        start = hit;
                 }
 
-                if (!m_hover_volume_idxs.empty()) {
-                    // Alt turns the click into a part-picking gesture. disable move until Alt released
-                    if (evt.LeftDown() && !evt.AltDown() && m_moving_enabled && m_mouse.drag.move_volume_idx == -1 && _allow_canvas_drag_move()) {
-                        // Only accept the initial position, if it is inside the volume bounding box.
-                        if (!any_gizmo_active || !evt.CmdDown()) {
-                            int volume_idx = get_first_hover_volume_idx();
-                            BoundingBoxf3 volume_bbox = m_volumes.volumes[volume_idx]->transformed_bounding_box();
-                            volume_bbox.offset(1.0);
-                            const Camera& camera = wxGetApp().plater()->get_picking_camera();
-                            m_mouse.scene_position = _mouse_to_3d(camera, { 0, 1 }, nullptr, OpenGLManager::s_picking_frame);
-                            if (volume_bbox.contains(m_mouse.scene_position) && !m_selection.is_any_connector()) {
-                                m_volumes.volumes[volume_idx]->hover = GLVolume::HS_None;
-                                // The dragging operation is initiated.
-                                m_mouse.drag.move_volume_idx = volume_idx;
-                                m_selection.start_dragging();
-                                m_mouse.drag.start_position_3D = m_mouse.scene_position;
-                                m_sequential_print_clearance_first_displacement = true;
-                                m_moving = true;
-                            }
-                        }
-                    }
+                std::optional<SelectionDrag> selection_drag;
+                if (can_move && m_picking_enabled && m_canvas_type == CanvasView3D && !evt.CmdDown() &&
+                    m_gizmos.is_allow_multi_select_parts_or_objects())
+                    selection_drag = selection_drag_target(m_selection, volume_idx, start, mouse_ray(pos));
+
+                if (selection_drag) {
+                    start = selection_drag->start;
+                    // A click can pick a modifier, but a drag should keep the current selection.
+                    m_mouse.drag.pending_volume_idx = volume_idx;
+                } else if (evt.LeftDown() && volume_idx >= 0 && m_picking_enabled &&
+                           (m_gizmos.is_allow_multi_select_parts_or_objects() || !evt.CmdDown())) {
+                    _select_clicked_volume(volume_idx, evt.CmdDown(), evt.AltDown());
+                }
+
+                if (start && !m_selection.is_any_connector()) {
+                    if (volume_idx >= 0)
+                        m_volumes.volumes[volume_idx]->hover = GLVolume::HS_None;
+                    m_mouse.drag.move_volume_idx = selection_drag ? selection_drag->volume_idx : volume_idx;
+                    m_mouse.drag.move_requires_threshold = !already_selected;
+                    if (already_selected)
+                        m_mouse.set_move_start_threshold_position_2D_as_invalid();
+                    else
+                        m_mouse.drag.move_start_threshold_position_2D = pos;
+                    m_selection.start_dragging();
+                    m_mouse.scene_position = m_mouse.drag.start_position_3D = *start;
+                    m_sequential_print_clearance_first_displacement = true;
+                    m_moving = true;
                 }
             }
         }
@@ -6134,8 +6127,8 @@ void GLCanvas3D::on_mouse(wxMouseEvent& evt)
             if (!m_mouse.drag.move_requires_threshold) {
                 m_mouse.dragging = true;
                 Vec3d cur_pos = m_mouse.drag.start_position_3D;
-                // we do not want to translate objects if the user just clicked on an object while pressing shift to remove it from the selection and then drag
-                if (m_selection.contains_volume(get_first_hover_volume_idx())) {
+                // Keep the drag tied to its original selection, even over gaps or other objects.
+                if (m_selection.contains_volume(m_mouse.drag.move_volume_idx)) {
                     const Camera& camera = get_active_camera();
                     auto          camera_up_down_rad_limit = abs(asin(camera.get_dir_forward()(2) / 1.0f));
                     if (camera_up_down_rad_limit < PI/20.0f) {
@@ -6317,6 +6310,9 @@ void GLCanvas3D::on_mouse(wxMouseEvent& evt)
             // Let the plater know that the dragging finished, so a delayed refresh
             // of the scene with the background processing data should be performed.
             post_event(SimpleEvent(EVT_GLCANVAS_MOUSE_DRAGGING_FINISHED));
+        } else if (evt.LeftUp() && !m_mouse.ignore_left_up && m_mouse.drag.pending_volume_idx >= 0 &&
+                   m_selection.get_volume(m_mouse.drag.pending_volume_idx)) {
+            _select_clicked_volume(m_mouse.drag.pending_volume_idx, false, false);
         } else if (evt.LeftUp() && m_hover_volume_idxs.empty() && m_gizmos.is_gizmo_click_empty_not_exit()) {
             // Click on blank and not exit the gizmo tool
         }
@@ -7236,6 +7232,7 @@ void GLCanvas3D::mouse_up_cleanup()
 {
     m_moving = false;
     m_mouse.drag.move_volume_idx = -1;
+    m_mouse.drag.pending_volume_idx = -1;
     m_mouse.set_start_position_3D_as_invalid();
     m_mouse.set_start_position_2D_as_invalid();
     m_mouse.dragging = false;

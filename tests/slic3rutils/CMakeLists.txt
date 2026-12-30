@@ -4,6 +4,7 @@ add_executable(${_TEST_NAME}_tests
     helio_retry_policy_tests.cpp
     helio_support_data_tests.cpp
     helio_recent_runs_tests.cpp
+    selection_drag_tests.cpp
     webview_security_tests.cpp
     )
 
